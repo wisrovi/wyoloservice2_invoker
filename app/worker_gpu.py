@@ -8,14 +8,14 @@ import os
 import threading
 from typing import Any
 
-import redis
 import yaml
 from celery import Task
 from celery.signals import worker_ready
+from celery.worker.control import control_command
 from celery_config import app
 from pipelines import create_posttrain_pipeline, create_pretrain_pipeline, create_training_pipeline
 from services.docker_pull_service import execute_force_docker_pull
-from services.gpu_pause_monitor import check_gpu_health, pause_monitor_thread
+from services.gpu_pause_monitor import check_gpu_health, pause_monitor_thread, register_startup_metadata
 from services.gpu_task_executor import (
     acquire_concurrency_lock,
     display_welcome_banner,
@@ -24,8 +24,9 @@ from services.gpu_task_executor import (
 )
 from services.optuna_executor import run_optuna_study
 from states.run_training import resolve_training_timeouts
+from utils.wredis_client import create_wredis_client
 
-VERSION = "v2.3.8"
+VERSION = "v2.3.9"
 PRIVATE_QUEUE = os.getenv("WORKER_HOST", "unknown")
 
 CONFIG: dict[str, Any] = {}
@@ -46,10 +47,10 @@ def complete_train(training_config: dict[str, Any]) -> dict[str, Any]:
     """Execute complete workflow: EDA, Optuna training, and post-train analysis.
 
     Args:
-        training_config (Dict[str, Any]): Full training job parameters.
+        training_config (dict[str, Any]): Full training job parameters.
 
     Returns:
-        Dict[str, Any]: Unified execution metrics and evaluation results.
+        dict[str, Any]: Unified execution metrics and evaluation results.
     """
     res: dict[str, Any] = {}
     eda_out = pipe_pretrain.run(training_config)
@@ -73,10 +74,10 @@ def train_on_gpu(self: Task, training_config: dict[str, Any]) -> dict[str, Any]:
 
     Args:
         self (Task): Bound Celery task instance.
-        training_config (Dict[str, Any]): Job parameters mapping.
+        training_config (dict[str, Any]): Job parameters mapping.
 
     Returns:
-        Dict[str, Any]: Completed metrics and artifact references.
+        dict[str, Any]: Completed metrics and artifact references.
     """
     invoker_name = PRIVATE_QUEUE
     task_id = self.request.id
@@ -90,7 +91,7 @@ def train_on_gpu(self: Task, training_config: dict[str, Any]) -> dict[str, Any]:
         raise RuntimeError(err)
 
     redis_ttl = int(resolve_training_timeouts(training_config, CONFIG)["timeout_seconds"]) * 2
-    r_cli = redis.from_url(app.conf.broker_url)
+    r_cli = create_wredis_client(app.conf.broker_url, socket_timeout=5.0)
     acquired, holder = acquire_concurrency_lock(r_cli, task_id, invoker_name, redis_ttl)
     if not acquired:
         return {"status": "skipped_duplicate", "invoker": invoker_name, "message": f"Running on {holder}"}
@@ -117,10 +118,10 @@ def train_on_gpu_simple(self: Task, training_config: dict[str, Any]) -> dict[str
 
     Args:
         self (Task): Bound Celery task instance.
-        training_config (Dict[str, Any]): Training configuration mapping.
+        training_config (dict[str, Any]): Training configuration mapping.
 
     Returns:
-        Dict[str, Any]: Evaluation metrics and results dictionary.
+        dict[str, Any]: Evaluation metrics and results dictionary.
 
     Raises:
         RuntimeError: If the GPU is unhealthy.
@@ -131,55 +132,102 @@ def train_on_gpu_simple(self: Task, training_config: dict[str, Any]) -> dict[str
     return pipe_train.run(training_config)
 
 
-@app.task(name="force_docker_pull")
-def force_docker_pull(state: dict[str, Any], image_name: str) -> dict[str, Any]:
-    """Force Docker image pull across cluster nodes.
+@control_command(
+    args=[("image_name", str)],
+    signature="Forces the worker to execute a docker pull on the specified image.",
+)
+def force_docker_pull(state: Any, image_name: str = "") -> dict[str, Any]:
+    """Force Docker image pull on this worker via Celery remote control broadcast.
 
     Args:
-        state (Dict[str, Any]): Task state or parameters dictionary.
+        state (Any): Celery worker consumer state instance.
         image_name (str): Target container image tag.
 
     Returns:
-        Dict[str, Any]: Pull operation summary.
+        dict[str, Any]: Pull operation summary.
+    """
+    _ = state
+    return execute_force_docker_pull(image_name)
+
+
+@app.task(name="tasks.force_docker_pull")
+def force_docker_pull_task(image_name: str) -> dict[str, Any]:
+    """Task wrapper to trigger Docker image pull via standard Celery task queue.
+
+    Args:
+        image_name (str): Target container image tag.
+
+    Returns:
+        dict[str, Any]: Pull operation summary.
     """
     return execute_force_docker_pull(image_name)
 
 
-@app.task(name="run_eda")
+@app.task(name="tasks.run_eda")
 def run_eda(config: dict[str, Any]) -> dict[str, Any]:
-    """Run exploratory data analysis.
+    """Run exploratory data analysis under primary tasks namespace.
 
     Args:
-        config (Dict[str, Any]): Dataset configuration dictionary.
+        config (dict[str, Any]): Dataset configuration dictionary.
 
     Returns:
-        Dict[str, Any]: EDA report dictionary.
+        dict[str, Any]: EDA report dictionary.
     """
     return pipe_pretrain.run(config)
 
 
-@app.task(name="run_llm_analizer")
-def run_llm_analizer(config: dict[str, Any]) -> dict[str, Any]:
-    """Run post-training LLM analysis.
+@app.task(name="run_eda")
+def run_eda_alias(config: dict[str, Any]) -> dict[str, Any]:
+    """Run exploratory data analysis under legacy alias task name.
 
     Args:
-        config (Dict[str, Any]): Evaluation artifacts configuration.
+        config (dict[str, Any]): Dataset configuration dictionary.
 
     Returns:
-        Dict[str, Any]: LLM diagnostic report dictionary.
+        dict[str, Any]: EDA report dictionary.
+    """
+    return pipe_pretrain.run(config)
+
+
+@app.task(name="tasks.run_llm_analizer")
+def run_llm_analizer(config: dict[str, Any]) -> dict[str, Any]:
+    """Run post-training LLM analysis under primary tasks namespace.
+
+    Args:
+        config (dict[str, Any]): Evaluation artifacts configuration.
+
+    Returns:
+        dict[str, Any]: LLM diagnostic report dictionary.
+    """
+    return pipe_posttrain.run(config)
+
+
+@app.task(name="run_llm_analizer")
+def run_llm_analizer_alias(config: dict[str, Any]) -> dict[str, Any]:
+    """Run post-training LLM analysis under legacy alias task name.
+
+    Args:
+        config (dict[str, Any]): Evaluation artifacts configuration.
+
+    Returns:
+        dict[str, Any]: LLM diagnostic report dictionary.
     """
     return pipe_posttrain.run(config)
 
 
 @worker_ready.connect
 def setup_pause_monitor(sender: Any = None, **kwargs: Any) -> None:
-    """Start background GPU and disk monitor when worker is ready.
+    """Register startup hardware metadata and launch background GPU/disk monitor.
 
     Args:
         sender (Any): Celery worker instance or signal sender.
         **kwargs (Any): Additional event keyword arguments.
     """
+    _ = kwargs
     node_name = str(sender.hostname if sender else PRIVATE_QUEUE)
+    register_startup_metadata(app, node_name, PRIVATE_QUEUE, VERSION)
     threading.Thread(
-        target=pause_monitor_thread, args=(app, node_name, PRIVATE_QUEUE, CONFIG, VERSION), daemon=True
+        target=pause_monitor_thread,
+        args=(app, node_name, PRIVATE_QUEUE, CONFIG, VERSION),
+        daemon=True,
     ).start()
