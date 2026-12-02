@@ -1,8 +1,9 @@
 """Resource limits resolution and memory parsing utilities for worker executor."""
 
 import os
-from typing import Any, Dict
-import redis
+from typing import Any
+
+from .wredis_client import create_wredis_client
 
 
 def parse_memory_to_bytes(mem_str: str) -> int:
@@ -37,14 +38,35 @@ def parse_memory_to_bytes(mem_str: str) -> int:
         return 6 * (1024**3)
 
 
+def resolve_redis_broker_url(environments: dict[str, str], config: dict[str, Any]) -> str:
+    """Resolve Redis connection URL from config, CONTROL_HOST, or REDIS_URL.
+
+    Args:
+        environments (dict[str, str]): Runtime environment variables mapping.
+        config (dict[str, Any]): Invoker configuration dictionary.
+
+    Returns:
+        str: Validated Redis connection URL.
+    """
+    if config.get("redis_url"):
+        return str(config["redis_url"])
+    if environments.get("CONTROL_HOST"):
+        port = environments.get("REDIS_PORT", "23437")
+        db_idx = environments.get("REDIS_DB", "0")
+        return f"redis://{environments['CONTROL_HOST']}:{port}/{db_idx}"
+    return str(environments.get("REDIS_URL") or os.getenv("REDIS_URL", "redis://localhost:23437/0"))
+
+
 def apply_redis_dynamic_resources(
-    environments: Dict[str, str], config: Dict[str, Any], invoker_name: str
+    environments: dict[str, str],
+    config: dict[str, Any],
+    invoker_name: str,
 ) -> None:
     """Fetch and apply host resource limits from Redis broker if registered.
 
     Args:
-        environments (Dict[str, str]): Target environment mapping mutated in-place.
-        config (Dict[str, Any]): Invoker settings dictionary.
+        environments (dict[str, str]): Target environment mapping mutated in-place.
+        config (dict[str, Any]): Invoker settings dictionary.
         invoker_name (str): Identifier of the executing worker invoker.
     """
     worker_ip = os.getenv("WORKER_HOST") or environments.get("WORKER_HOST")
@@ -52,10 +74,8 @@ def apply_redis_dynamic_resources(
         return
 
     try:
-        redis_url = config.get("redis_url", os.getenv("REDIS_URL", "redis://localhost:23437/0"))
-        if "CONTROL_HOST" in environments and "REDIS_PORT" in environments:
-            redis_url = f"redis://{environments['CONTROL_HOST']}:{environments['REDIS_PORT']}/{environments.get('REDIS_DB', '0')}"
-        r_cli = redis.from_url(redis_url, socket_timeout=3)
+        redis_url = resolve_redis_broker_url(environments, config)
+        r_cli = create_wredis_client(redis_url, socket_timeout=3.0)
         res_hash = r_cli.hgetall(f"invoker:{worker_ip}:resources")
         if not res_hash:
             return
@@ -87,5 +107,5 @@ def apply_redis_dynamic_resources(
             f"CPU={environments.get('WORKER_CPU_CORES_AVAILABLE')}, "
             f"SHM={environments.get('WORKER_SHM_MEMORY')} ---"
         )
-    except Exception as exc:
+    except Exception as exc:  # pylint: disable=broad-exception-caught
         print(f"--- [INVOKER:{invoker_name}] Warning: Could not fetch limits from Redis: {exc} ---")
