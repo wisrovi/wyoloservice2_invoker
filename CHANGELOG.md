@@ -1,5 +1,21 @@
 # Changelog - GPU Invoker (Hive)
 
+## [2.3.9] - 2026-12-01
+### Fixed
+- **Cluster Control Broadcast & Task Aliases (`app/worker_gpu.py`):**
+  - Restored `@control_command` handler for `force_docker_pull` so `app.control.broadcast("force_docker_pull", ...)` executes cleanly across all invoker workers while keeping `tasks.force_docker_pull` task compatibility.
+  - Registered standalone tasks under both `tasks.run_eda` / `run_eda` and `tasks.run_llm_analizer` / `run_llm_analizer`.
+  - Restored startup hardware and version metadata registration (`register_startup_metadata`) in Redis upon `@worker_ready`, refreshing physical host capacities while preserving existing operator limits (`max_gpu_percent`, `max_ram`, `max_cpu_cores`, `shm_size_gb`, `pause_state`, `pause_until`).
+- **Live Cancellation, Cgroup `/dev/shm` OOM Protection & Exit Code 137 Diagnostics:**
+  - Passed an active Redis client into `orchestrator.start_executor(...)` in `executor_runner.py` enabling live task/study cancellation and telemetry snapshots.
+  - Sanitized Kubernetes Pod `unique_id` via `sanitize_k8s_name` and capped `/dev/shm` `sizeLimit` to `max(1, int(ram_limit_gib * 0.5))` GiB so shared memory tmpfs never starves container cgroup RAM limits.
+  - Detected `OOMKilled` / exit code `137` in `k8s_monitor.py` and `run_training.py`, deleting terminated pods after log capture and raising an explicit `RuntimeError` instead of a misleading missing `results.json` error.
+  - Aligned `DEFAULT_TRAIN_IMAGE` to `wisrovi/train_service:worker_executor_v1.0.0`.
+- **Redis Connection Reuse & Dynamic Resource URL:**
+  - Reused a single Redis client instance across iterations in `pause_monitor_thread` (reconnecting on error), honored `invoker:{ip}:pause` when `pause_state == "active"`, and resolved `redis_url` from `CONTROL_HOST` with default port `23437` in `training_resources.py`.
+  - Migrated all direct `redis` client imports across Invoker services, utilities, and CLI helpers to corporate `wredis` (`wredis==1.1.1` / `RedisHashManager`).
+- Bumped Invoker version to `v2.3.9`.
+
 ## [2.3.8] - 2026-11-16
 ### Fixed
 - **Host Results Extras Isolation:** In `RunTraining`, automatically wipe stale host directories in `extras/` within `results_dir` before starting container trials to avoid residual artifacts from prior studies persisting across runs.
