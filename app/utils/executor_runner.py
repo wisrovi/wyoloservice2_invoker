@@ -1,32 +1,34 @@
 """Container execution dispatch and metric recovery logic for RunTraining step."""
 
-import json
+import contextlib
 import os
-import shutil
-import tempfile
-import time
 from typing import Any
-
-import yaml  # type: ignore # pylint: disable=import-error
 
 from .env_loader import load_env_file
 from .orchestrator import get_orchestrator
-from .training_resources import apply_redis_dynamic_resources, parse_memory_to_bytes
+from .training_resources import (
+    apply_redis_dynamic_resources,
+    parse_memory_to_bytes,
+    resolve_redis_broker_url,
+)
 from .training_timeouts import resolve_training_timeouts
+from .wredis_client import create_wredis_client
 
 
 def prepare_executor_environment(
-    config: dict[str, Any], current_config: dict[str, Any], invoker_name: str
+    config: dict[str, Any],
+    current_config: dict[str, Any],
+    invoker_name: str,
 ) -> tuple[dict[str, str], int, int, float]:
     """Prepare environment variables and calculate resource limits for executor container.
 
     Args:
-        config (Dict[str, Any]): Invoker settings dictionary.
-        current_config (Dict[str, Any]): Active trial training configuration.
+        config (dict[str, Any]): Invoker settings dictionary.
+        current_config (dict[str, Any]): Active trial training configuration.
         invoker_name (str): Identifier of invoker worker.
 
     Returns:
-        Tuple[Dict[str, str], int, int, float]: Environment dict, shm bytes, mem bytes, cpu cores.
+        tuple[dict[str, str], int, int, float]: Environment dict, shm bytes, mem bytes, cpu cores.
     """
     environments = os.environ.copy()
     environments.update(load_env_file("/app/config/control_host.env"))
@@ -64,6 +66,28 @@ def prepare_executor_environment(
     return environments, shm_bytes, mem_bytes, cpu_cores
 
 
+def _create_executor_redis_client(environments: dict[str, str], config: dict[str, Any]) -> Any:
+    """Instantiate a Redis client for live executor cancellation and telemetry.
+
+    Args:
+        environments (dict[str, str]): Executor environment dictionary.
+        config (dict[str, Any]): Invoker settings dictionary.
+
+    Returns:
+        Any: Connected Redis client proxy, or None on initialization error.
+    """
+    redis_client: Any = None
+    with contextlib.suppress(Exception):
+        redis_url = (
+            config.get("redis_url")
+            or environments.get("REDIS_URL")
+            or os.getenv("REDIS_URL")
+            or resolve_redis_broker_url(environments, config)
+        )
+        redis_client = create_wredis_client(str(redis_url), socket_timeout=3.0)
+    return redis_client
+
+
 # pylint: disable=too-many-arguments,too-many-locals
 def execute_container_and_wait(
     config: dict[str, Any],
@@ -77,12 +101,12 @@ def execute_container_and_wait(
     """Spawn executor container via orchestrator and block until completion.
 
     Args:
-        config (Dict[str, Any]): Invoker settings dictionary.
+        config (dict[str, Any]): Invoker settings dictionary.
         image_name (str): Docker image name.
         executor_name (str): Container name.
-        study_id (Optional[str]): Optuna study ID.
-        task_id (Optional[str]): Task ID.
-        current_config (Dict[str, Any]): Active training configuration.
+        study_id (str | None): Optuna study ID.
+        task_id (str | None): Task ID.
+        current_config (dict[str, Any]): Active training configuration.
         invoker_name (str): Worker node name.
 
     Returns:
@@ -104,11 +128,12 @@ def execute_container_and_wait(
     }
     orchestrator = get_orchestrator(config)
     default_cmd = (
-        f'echo "[EXECUTOR] Starting mount..." && /usr/local/bin/mount-cifs.sh && '
-        f'echo "[EXECUTOR] Mount OK. Starting training..." && '
+        'echo "[EXECUTOR] Starting mount..." && /usr/local/bin/mount-cifs.sh && '
+        'echo "[EXECUTOR] Mount OK. Starting training..." && '
         f"python main.py --file {yaml_path}"
     )
     cmd = config.get("command", default_cmd)
+    redis_client = _create_executor_redis_client(environments, config)
 
     return orchestrator.start_executor(
         image_name=image_name,
@@ -122,5 +147,5 @@ def execute_container_and_wait(
         results_dir=results_dir,
         timeout_seconds=timeout_info["timeout_seconds"],
         invoker_name=invoker_name,
-        redis_client=None,
+        redis_client=redis_client,
     )
