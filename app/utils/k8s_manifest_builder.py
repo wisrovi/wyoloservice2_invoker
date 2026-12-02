@@ -4,6 +4,7 @@ import os
 from typing import Any
 
 
+# pylint: disable=too-many-arguments,too-many-locals
 def build_k8s_pod_manifest(
     pod_name: str,
     namespace: str,
@@ -21,26 +22,36 @@ def build_k8s_pod_manifest(
 ) -> dict[str, Any]:
     """Generate a validated Kubernetes Pod specification manifest.
 
+    Caps `/dev/shm` tmpfs sizeLimit to at most 50% of the container RAM limit
+    (`max(1, int(ram_limit_gib * 0.5))` GiB) so shared memory cannot starve
+    container cgroup memory and trigger OOMKills.
+
     Args:
         pod_name (str): DNS-1123 label for the Pod.
         namespace (str): Target namespace.
         node_name (str): Pinned node name.
         image_name (str): Docker container image.
         command_str (str): Bash command string.
-        environments (Dict[str, str]): Runtime environment variables.
-        volumes (Dict[str, Any]): Mounted host directories.
-        shm_gb (int): Shared memory size in gigabytes.
-        mem_gb (int): Memory limit in gigabytes.
+        environments (dict[str, str]): Runtime environment variables.
+        volumes (dict[str, Any]): Mounted host directories.
+        shm_gb (int): Requested shared memory size in gigabytes.
+        mem_gb (int): Container memory limit in gigabytes.
         cpu_limit (float): Max CPU limit.
         timeout_seconds (int): Active deadline in seconds.
         trial_id (str): Trial identifier.
         gpu_str (str): GPU count string.
 
     Returns:
-        Dict[str, Any]: Complete Kubernetes Pod definition dictionary.
+        dict[str, Any]: Complete Kubernetes Pod definition dictionary.
     """
+    ram_limit_gib = max(1, int(mem_gb))
+    max_safe_shm_gib = max(1, int(ram_limit_gib * 0.5))
+    effective_shm_gib = max(1, min(int(shm_gb), max_safe_shm_gib))
+
     env_list = [{"name": str(k), "value": str(v)} for k, v in environments.items()]
-    pod_volumes: list[dict[str, Any]] = [{"name": "dshm", "emptyDir": {"medium": "Memory", "sizeLimit": f"{shm_gb}Gi"}}]
+    pod_volumes: list[dict[str, Any]] = [
+        {"name": "dshm", "emptyDir": {"medium": "Memory", "sizeLimit": f"{effective_shm_gib}Gi"}}
+    ]
     shm_mount_path = os.path.join(os.path.sep, "dev", "shm")
     volume_mounts: list[dict[str, Any]] = [{"name": "dshm", "mountPath": shm_mount_path}]
 
@@ -50,8 +61,8 @@ def build_k8s_pod_manifest(
         pod_volumes.append({"name": v_name, "hostPath": {"path": host_path, "type": "DirectoryOrCreate"}})
         volume_mounts.append({"name": v_name, "mountPath": m_path})
 
-    limits: dict[str, Any] = {"memory": f"{mem_gb}Gi"}
-    requests: dict[str, Any] = {"memory": "2Gi", "cpu": "1000m"}
+    limits: dict[str, Any] = {"memory": f"{ram_limit_gib}Gi"}
+    requests: dict[str, Any] = {"memory": f"{min(2, ram_limit_gib)}Gi", "cpu": "1000m"}
     if cpu_limit > 0:
         limits["cpu"] = str(cpu_limit)
     clean_gpu = str(gpu_str).strip("\"'")
