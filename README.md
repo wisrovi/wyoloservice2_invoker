@@ -3,7 +3,7 @@
   <a href="https://wisrovi.dev"><img src="https://img.shields.io/badge/Author-wisrovi.dev-111827?style=for-the-badge&logo=google-chrome&logoColor=white" alt="Portal" /></a>
   <a href="https://orcid.org/0009-0005-0710-1861"><img src="https://img.shields.io/badge/ORCID-0009--0005--0710--1861-A6CE39?style=for-the-badge&logo=orcid&logoColor=white" alt="ORCID" /></a>
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge" alt="License" /></a>
-  <img src="https://img.shields.io/badge/version-v2.3.7-blue.svg?style=for-the-badge" alt="Version" />
+  <img src="https://img.shields.io/badge/version-v2.3.9-blue.svg?style=for-the-badge" alt="Version" />
 </p>
 
 # GPU Invoker (Hive Worker)
@@ -31,7 +31,7 @@
 - **Hardware Telemetry & Accelerator Monitoring:** NVIDIA System Management Interface (`nvidia-smi`), K8s Metrics Server API (`metrics.k8s.io/v1beta1`), `pynvml`
 - **Hyperparameter Tuning:** Optuna with dedicated PostgreSQL backend (`optuna_db`)
 - **Networking & Storage:** Samba (CIFS) with host mounts for datasets, results, events, and request configs
-- **Telemetry & Terminal UI:** Redis, Rich (`Console`, `Table`, `Panel`), PyYAML
+- **Telemetry & Terminal UI:** Corporate `wredis` (`RedisHashManager`), Rich (`Console`, `Table`, `Panel`), PyYAML
 
 ## Architecture & Workflow
 
@@ -333,6 +333,7 @@ If you use this project in academic research, you are required to cite this repo
 
 
 ## Changelog
+- **v2.3.9 (2026-12-01)**: Restored `@control_command` registration for `force_docker_pull` broadcast updates alongside `tasks.force_docker_pull`, registered dual task names (`tasks.run_eda`/`run_eda` and `tasks.run_llm_analizer`/`run_llm_analizer`), restored startup physical hardware and version Redis registration while preserving operator resource limits, wired live Redis client into `executor_runner.py` for real-time cancellation and telemetry, capped Kubernetes `/dev/shm` `sizeLimit` to at most 50% of container RAM limit to prevent cgroup OOMKills, added explicit `OOMKilled` (exit code 137) error reporting and pod cleanup, aligned `DEFAULT_TRAIN_IMAGE` to `worker_executor_v1.0.0`, and reused persistent Redis connections in the pause monitor thread.
 - **v2.3.8 (2026-11-16)**: Added host-level `extras/` cleanup in `results_dir` before trial dispatch to prevent residual model focus and post-train artifacts from prior studies from polluting subsequent experiments.
 - **v2.3.7 (2026-11-06)**: Guaranteed unique ephemeral pod naming (`{pod_base}-{unique_id}`) in Kubernetes orchestrator preventing HTTP 409 Conflict with terminating pods, enabled complete pod log capture on both Succeeded and Failed execution states before pod deletion, and simplified container launch commands to transparent background priority.
 - **v2.3.6 (2026-11-03)**: Added support for minimal YAML configuration delivery, allowing omitted batch sizes to resolve cleanly to AutoBatch and preserving vision task styles across Docker volume configurations.
