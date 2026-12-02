@@ -1,5 +1,6 @@
 """Kubernetes-based execution orchestrator for worker invoker."""
 
+import contextlib
 import os
 import time
 from typing import Any
@@ -15,23 +16,23 @@ from .orchestrator_base import BaseOrchestrator, sanitize_k8s_name
 class KubernetesOrchestrator(BaseOrchestrator):
     """Orchestrates tasks directly as Kubernetes Pods using in-cluster API."""
 
-    def __init__(self, config: dict[str, Any] | None = None):
+    def __init__(self, config: dict[str, Any] | None = None) -> None:
         """Initialize KubernetesOrchestrator with cluster credentials.
 
         Args:
-            config (Optional[Dict[str, Any]]): Invoker configuration dictionary.
+            config (dict[str, Any] | None): Invoker configuration dictionary.
         """
         self.config = config or {}
-        token_path = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+        token_path = "/var/run/secrets/kubernetes.io/serviceaccount/token"  # nosec B105
         if os.path.exists(token_path):
             with open(token_path, encoding="utf-8") as f:
                 self.token = f.read().strip()
         else:
             self.token = os.getenv("K8S_TOKEN", "")
 
-        self.ca_cert = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+        self.ca_cert: Any = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
         if not os.path.exists(self.ca_cert):
-            self.ca_cert = False  # type: ignore
+            self.ca_cert = False
 
         host = os.getenv("KUBERNETES_SERVICE_HOST", "kubernetes.default.svc")
         port = os.getenv("KUBERNETES_SERVICE_PORT", "443")
@@ -53,7 +54,7 @@ class KubernetesOrchestrator(BaseOrchestrator):
             int: Number of deleted pods.
         """
         cleaned = 0
-        try:
+        with contextlib.suppress(Exception):
             selector = "labelSelector=app in (wyolo-executor,wyolo-eda)"
             url = f"{self.base_url}/api/v1/namespaces/{self.namespace}/pods?{selector}"
             resp = requests.get(url, headers=self.headers, verify=self.ca_cert, timeout=10)
@@ -64,8 +65,6 @@ class KubernetesOrchestrator(BaseOrchestrator):
                     if not self.node_name or p_node == self.node_name:
                         delete_k8s_pod_safely(self.base_url, self.namespace, p_name, self.headers, self.ca_cert)
                         cleaned += 1
-        except Exception:
-            pass
         return cleaned
 
     def run_eda(
@@ -81,9 +80,9 @@ class KubernetesOrchestrator(BaseOrchestrator):
         Args:
             image_name (str): Docker image name.
             name (str): Pod instance base name.
-            environments (Dict[str, str]): Runtime environment variables.
-            volumes (Dict[str, Any]): Mounted host directories.
-            command (List[str]): CLI command arguments.
+            environments (dict[str, str]): Runtime environment variables.
+            volumes (dict[str, Any]): Mounted host directories.
+            command (list[str]): CLI command arguments.
 
         Returns:
             str: EDA stdout output log.
@@ -145,8 +144,8 @@ class KubernetesOrchestrator(BaseOrchestrator):
         Args:
             image_name (str): Container image to spawn.
             executor_name (str): Pod instance identifier.
-            environments (Dict[str, str]): Environment variables.
-            volumes (Dict[str, Any]): Mounted directories.
+            environments (dict[str, str]): Environment variables.
+            volumes (dict[str, Any]): Mounted directories.
             command_str (str): Bash command string.
             shm_size_bytes (int): Shared memory size in bytes.
             mem_limit (int): Memory restriction in bytes.
@@ -159,18 +158,22 @@ class KubernetesOrchestrator(BaseOrchestrator):
         Returns:
             int: Pod execution exit code.
         """
-        task_suffix = environments.get("TRIAL_ID") or environments.get("TASK_ID") or "default"
-        unique_id = f"{task_suffix[:8]}-{int(time.time()) % 100000}"
-        pod_base = sanitize_k8s_name(f"{executor_name}-{self.node_name}")[:45]
-        pod_name = f"{pod_base}-{unique_id}"
+        _ = invoker_name
+        raw_suffix = str(environments.get("TRIAL_ID") or environments.get("TASK_ID") or "default")
+        clean_suffix = sanitize_k8s_name(raw_suffix)[:8].strip("-") or "task"
+        unique_id = sanitize_k8s_name(f"{clean_suffix}-{int(time.time()) % 100000}")
+        pod_base = sanitize_k8s_name(f"{executor_name}-{self.node_name}")[:45].rstrip("-")
+        pod_name = sanitize_k8s_name(f"{pod_base}-{unique_id}")
         delete_k8s_pod_safely(self.base_url, self.namespace, pod_name, self.headers, self.ca_cert)
 
-        shm_gb = max(2, min(8, int(shm_size_bytes / (1024**3)))) if shm_size_bytes > 0 else 4
-        mem_gb = max(4, int(mem_limit / (1024**3))) if mem_limit > 0 else 16
-        gpu_str = str(environments.get("GPU_COUNT") or environments.get("WORKER_GPU_COUNT") or "1")
-        trial_id = str(environments.get("TRIAL_ID", "default"))
+        ram_limit_gib = max(4, int(mem_limit / (1024**3))) if mem_limit > 0 else 16
+        max_safe_shm_gib = max(1, int(ram_limit_gib * 0.5))
+        requested_shm_gib = max(1, min(8, int(shm_size_bytes / (1024**3)))) if shm_size_bytes > 0 else 4
+        shm_gb = max(1, min(requested_shm_gib, max_safe_shm_gib))
 
-        # Strip host/invoker specific library and path overrides that interfere with executor container
+        gpu_str = str(environments.get("GPU_COUNT") or environments.get("WORKER_GPU_COUNT") or "1")
+        trial_id = sanitize_k8s_name(str(environments.get("TRIAL_ID", "default")))
+
         for forbidden in ("LD_LIBRARY_PATH", "LIBRARY_PATH", "PYTHONPATH"):
             environments.pop(forbidden, None)
         environments["NVIDIA_VISIBLE_DEVICES"] = "all"
@@ -185,7 +188,7 @@ class KubernetesOrchestrator(BaseOrchestrator):
             environments,
             volumes,
             shm_gb,
-            mem_gb,
+            ram_limit_gib,
             cpu_limit,
             timeout_seconds,
             trial_id,
