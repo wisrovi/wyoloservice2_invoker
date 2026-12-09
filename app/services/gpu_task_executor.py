@@ -1,5 +1,6 @@
 """Celery GPU task orchestration and telemetry tracking service."""
 
+import contextlib
 import json
 import os
 import time
@@ -58,6 +59,25 @@ def acquire_concurrency_lock(redis_client: Any, task_id: str, invoker_name: str,
         return True, invoker_name
 
 
+def _update_study_config_status(redis_client: Any, study_id: str, status: str) -> None:
+    """Update the status field inside study:{study_id}:config JSON if present in Redis.
+
+    Args:
+        redis_client (Any): Connected Redis client.
+        study_id (str): Study identifier.
+        status (str): Lifecycle status ('running', 'completed', 'cancelled', 'failed').
+    """
+    cfg_key = f"study:{study_id}:config"
+    with contextlib.suppress(Exception):
+        raw_cfg = redis_client.get(cfg_key)
+        if raw_cfg:
+            cfg_str = raw_cfg.decode("utf-8") if isinstance(raw_cfg, bytes) else str(raw_cfg)
+            cfg_data = json.loads(cfg_str)
+            if isinstance(cfg_data, dict):
+                cfg_data["status"] = status
+                redis_client.set(cfg_key, json.dumps(cfg_data), ex=604800)
+
+
 # pylint: disable=too-many-arguments
 def record_active_study_telemetry(
     redis_client: Any,
@@ -65,8 +85,9 @@ def record_active_study_telemetry(
     task_id: str,
     invoker_name: str,
     redis_ttl: int,
+    trial_number: int = 0,
 ) -> None:
-    """Record worker host telemetry in Redis under study namespace.
+    """Record worker host telemetry and active trial metadata in Redis under study namespace.
 
     Args:
         redis_client (Any): Connected Redis client.
@@ -74,31 +95,55 @@ def record_active_study_telemetry(
         task_id (str): Active trial task identifier.
         invoker_name (str): Current node identifier.
         redis_ttl (int): Telemetry TTL in seconds.
+        trial_number (int): Zero-based Optuna trial index.
     """
     if not redis_client or not study_id:
         return
     try:
-        worker_host = os.getenv("WORKER_HOST", "unknown")
+        now_ts = time.time()
+        worker_host = os.getenv("WORKER_HOST", invoker_name)
         worker_hostname = os.getenv("WORKER_HOSTNAME", "unknown")
         invoker_details = {
             "invoker_queue": invoker_name,
             "worker_host": worker_host,
             "worker_hostname": worker_hostname,
-            "timestamp": time.time(),
+            "timestamp": now_ts,
         }
         active_info = {
-            "invoker": invoker_name,
             "trial_id": task_id,
-            "start_time": time.time(),
+            "task_id": task_id,
+            "invoker": invoker_name,
+            "trial_number": trial_number,
+            "started_at": now_ts,
+            "start_time": now_ts,
             "details": invoker_details,
         }
-        redis_client.set(f"study:{study_id}:active_trial", json.dumps(active_info), ex=redis_ttl)
-        redis_client.set(f"study:{study_id}:invoker_details", json.dumps(invoker_details), ex=redis_ttl)
-        redis_client.set(f"study:{study_id}:invoker", f"{invoker_name} (IP: {worker_host})", ex=redis_ttl)
-        redis_client.sadd(f"study:{study_id}:all_invokers", invoker_name)
-        redis_client.expire(f"study:{study_id}:all_invokers", redis_ttl)
+        redis_client.set(f"study:{study_id}:active_trial", json.dumps(active_info), ex=max(86400, redis_ttl))
+        redis_client.set(f"study:{study_id}:invoker_details", json.dumps(invoker_details), ex=max(86400, redis_ttl))
+        redis_client.set(f"study:{study_id}:invoker", invoker_name, ex=604800)
+        with contextlib.suppress(Exception):
+            redis_client.sadd(f"study:{study_id}:all_invokers", invoker_name)
+            redis_client.expire(f"study:{study_id}:all_invokers", 604800)
+        _update_study_config_status(redis_client, study_id, "running")
     except Exception as exc:  # pylint: disable=broad-exception-caught
         print(f"Warning: Could not record active study telemetry in Redis: {exc}")
+
+
+def finalize_study_trial_telemetry(redis_client: Any, study_id: str | None, final_status: str) -> None:
+    """Clean up active_trial, active_tasks set entry, and update study config status in Redis.
+
+    Args:
+        redis_client (Any): Connected Redis client or None.
+        study_id (str | None): Study identifier.
+        final_status (str): Terminal status ('completed', 'cancelled', or 'failed').
+    """
+    if not redis_client or not study_id:
+        return
+    with contextlib.suppress(Exception):
+        redis_client.delete(f"study:{study_id}:active_trial")
+    with contextlib.suppress(Exception):
+        redis_client.srem("cluster:active_tasks", str(study_id))
+    _update_study_config_status(redis_client, str(study_id), final_status)
 
 
 # pylint: disable=too-many-arguments
