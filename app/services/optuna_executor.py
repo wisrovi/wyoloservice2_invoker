@@ -4,7 +4,7 @@ import hashlib
 import json
 import os
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any
 
 import optuna
 
@@ -14,11 +14,11 @@ def suggest_from_space(trial: optuna.trial.Trial, search_space: dict[str, Any], 
 
     Args:
         trial (optuna.trial.Trial): Current Optuna trial instance.
-        search_space (Dict[str, Any]): Search space bounds and distributions.
+        search_space (dict[str, Any]): Search space bounds and distributions.
         prefix (str): Namespace prefix for nested parameter names.
 
     Returns:
-        Dict[str, Any]: Mapping of parameter names to sampled values.
+        dict[str, Any]: Mapping of parameter names to sampled values.
     """
     suggested: dict[str, Any] = {}
     for key, val in search_space.items():
@@ -43,11 +43,11 @@ def merge_configs(base: dict[str, Any], suggested: dict[str, Any]) -> dict[str, 
     """Merge suggested hyperparameter values into base training configuration.
 
     Args:
-        base (Dict[str, Any]): Base configuration dictionary.
-        suggested (Dict[str, Any]): Parameter updates to merge.
+        base (dict[str, Any]): Base configuration dictionary.
+        suggested (dict[str, Any]): Parameter updates to merge.
 
     Returns:
-        Dict[str, Any]: Merged configuration dictionary.
+        dict[str, Any]: Merged configuration dictionary.
     """
     for key, val in suggested.items():
         if isinstance(val, dict) and key in base and isinstance(base[key], dict):
@@ -60,12 +60,12 @@ def merge_configs(base: dict[str, Any], suggested: dict[str, Any]) -> dict[str, 
 class OptunaTrialObjective:
     """Callable trial evaluator executing training pipeline for Optuna studies."""
 
-    def __init__(self, training_config: dict[str, Any], search_space: dict[str, Any], pipeline_runner: Any):
+    def __init__(self, training_config: dict[str, Any], search_space: dict[str, Any], pipeline_runner: Any) -> None:
         """Initialize trial objective.
 
         Args:
-            training_config (Dict[str, Any]): Base job configuration.
-            search_space (Dict[str, Any]): Hyperparameter search space.
+            training_config (dict[str, Any]): Base job configuration.
+            search_space (dict[str, Any]): Hyperparameter search space.
             pipeline_runner (Any): Pipeline executor instance.
         """
         self.training_config = training_config
@@ -83,6 +83,8 @@ class OptunaTrialObjective:
             float: Evaluated fitness/accuracy score.
         """
         trial_config = json.loads(json.dumps(self.training_config))
+        trial_config["trial_number"] = trial.number
+        trial_config["trial_id"] = str(trial.number)
         if self.search_space:
             suggested = suggest_from_space(trial, self.search_space)
             trial_config = merge_configs(trial_config, suggested)
@@ -97,12 +99,12 @@ def run_optuna_study(training_config: dict[str, Any], config: dict[str, Any], pi
     """Execute distributed Optuna study and return optimal parameters.
 
     Args:
-        training_config (Dict[str, Any]): Job parameters dict.
-        config (Dict[str, Any]): Invoker settings dict.
+        training_config (dict[str, Any]): Job parameters dict.
+        config (dict[str, Any]): Invoker settings dict.
         pipeline_runner (Any): Training pipeline instance.
 
     Returns:
-        Dict[str, Any]: Best parameters and evaluation score.
+        dict[str, Any]: Best parameters and evaluation score.
     """
     trials_count = training_config.get("n_trials", config.get("sweeper", {}).get("n_trials", 1))
     direction_str = training_config.get("direction", config.get("sweeper", {}).get("direction", "maximize"))
@@ -115,8 +117,10 @@ def run_optuna_study(training_config: dict[str, Any], config: dict[str, Any], pi
 
     control_host = os.getenv("CONTROL_HOST", "localhost")
     db_user = os.getenv("DB_USER", "postgres")
-    db_password = os.getenv("DB_PASSWORD", "")
-    storage_url = f"postgresql://{db_user}:{db_password}@{control_host}:23436/optuna_db"
+    db_password = os.getenv("DB_PASSWORD", "postgres")
+    db_port = os.getenv("POSTGRES_PORT", "23436")
+    db_name = os.getenv("POSTGRES_DB", "wyoloservice")
+    storage_url = f"postgresql://{db_user}:{db_password}@{control_host}:{db_port}/{db_name}"  # pragma: allowlist secret
 
     sampler = (
         optuna.samplers.RandomSampler()
