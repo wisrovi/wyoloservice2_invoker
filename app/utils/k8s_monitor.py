@@ -1,13 +1,18 @@
-"""Kubernetes Pod monitoring, wait polling, and deletion utilities."""
+"""Kubernetes Pod monitoring, wait polling, live log sync, and deletion utilities."""
 
 import contextlib
+import os
 import time
 from typing import Any
 
 import requests  # pylint: disable=import-error
 
 from .orchestrator_base import get_gpu_utilization
-from .orchestrator_monitoring import check_cancellation_signal, write_telemetry_snapshot
+from .orchestrator_monitoring import (
+    check_cancellation_signal,
+    sync_live_logs_and_epoch,
+    write_telemetry_snapshot,
+)
 
 
 def delete_k8s_pod_safely(
@@ -98,7 +103,7 @@ def wait_for_k8s_pod_completion(
     url = f"{base_url}/api/v1/namespaces/{namespace}/pods/{pod_name}"
     task_id = environments.get("TASK_ID")
     study_id = environments.get("STUDY_ID")
-    worker_ip = environments.get("WORKER_HOST")
+    worker_ip = environments.get("WORKER_HOST") or os.getenv("WORKER_HOST")
     start = time.time()
 
     while time.time() - start < timeout_seconds:
@@ -114,13 +119,25 @@ def wait_for_k8s_pod_completion(
                 status_obj = resp.json().get("status", {})
                 phase = status_obj.get("phase", "Running")
                 term_code, term_reason = extract_pod_termination_info(status_obj)
-                payload = {"status": phase.lower(), "gpu": get_gpu_utilization("0"), "timestamp": time.time()}
+                epoch_str = "N/A"
+                if phase == "Running" and redis_client and study_id:
+                    with contextlib.suppress(Exception):
+                        tail_resp = requests.get(f"{url}/log?tailLines=150", headers=headers, verify=ca_cert, timeout=5)
+                        if tail_resp.status_code == 200 and tail_resp.text:
+                            epoch_str = sync_live_logs_and_epoch(redis_client, study_id, tail_resp.text)
+
+                payload = {
+                    "status": phase.lower(),
+                    "gpu": get_gpu_utilization("0"),
+                    "epoch": epoch_str,
+                    "timestamp": time.time(),
+                }
                 write_telemetry_snapshot(results_dir, executor_name, payload, redis_client)
 
                 if phase in ("Succeeded", "Failed") or term_code is not None:
                     try:
-                        log_url = f"{url}/log"
-                        pod_log = requests.get(log_url, headers=headers, verify=ca_cert, timeout=10).text
+                        pod_log = requests.get(f"{url}/log", headers=headers, verify=ca_cert, timeout=10).text
+                        sync_live_logs_and_epoch(redis_client, study_id, pod_log)
                         print(f"[INVOKER] Pod {pod_name} ({phase}) Logs:\n{pod_log}", flush=True)
                     except Exception as log_err:
                         print(f"[INVOKER] Could not fetch pod logs: {log_err}", flush=True)
