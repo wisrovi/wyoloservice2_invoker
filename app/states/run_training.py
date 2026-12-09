@@ -161,11 +161,12 @@ class RunTraining:
             _purge_stale_results(results_dir)
 
             trial_start_time = time.time()
+            sweeper_cfg = clean_config.get("sweeper") if isinstance(clean_config.get("sweeper"), dict) else {}
             exit_code = self.docker_run(
                 image_name=self.config.get("executor_image", DEFAULT_TRAIN_IMAGE),
                 executor_name=f"wyolo_executor_{invoker_name}",
                 _temp_dir=temp_dir,
-                study_id=clean_config.get("study_id"),
+                study_id=clean_config.get("study_id") or sweeper_cfg.get("study_name"),
                 task_id=clean_config.get("task_id"),
             )
             _raise_for_executor_exit_code(exit_code)
