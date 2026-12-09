@@ -15,6 +15,25 @@ from .training_timeouts import resolve_training_timeouts
 from .wredis_client import create_wredis_client
 
 
+def _resolve_trial_identifier(current_config: dict[str, Any], task_id: str | None) -> str:
+    """Resolve trial identifier preserving zero-indexed trial numbers.
+
+    Args:
+        current_config (dict[str, Any]): Active trial training configuration.
+        task_id (str | None): Fallback Celery task identifier.
+
+    Returns:
+        str: Resolved trial ID string.
+    """
+    raw_trial_id = current_config.get("trial_id")
+    if raw_trial_id is not None and str(raw_trial_id) != "":
+        return str(raw_trial_id)
+    raw_trial_num = current_config.get("trial_number")
+    if raw_trial_num is not None and str(raw_trial_num) != "":
+        return str(raw_trial_num)
+    return str(task_id or "0")
+
+
 def prepare_executor_environment(
     config: dict[str, Any],
     current_config: dict[str, Any],
@@ -55,6 +74,14 @@ def prepare_executor_environment(
     if target_gpu is None:
         target_gpu = raw_device if raw_device is not None else "0"
     environments["GPU_DEVICE_ID"] = str(target_gpu)
+
+    raw_sweeper = current_config.get("sweeper")
+    sweeper_cfg: dict[str, Any] = raw_sweeper if isinstance(raw_sweeper, dict) else {}
+    cfg_task_id = str(current_config.get("task_id") or "")
+    cfg_study_id = str(current_config.get("study_id") or sweeper_cfg.get("study_name") or "")
+    environments["TASK_ID"] = cfg_task_id
+    environments["STUDY_ID"] = cfg_study_id
+    environments["TRIAL_ID"] = _resolve_trial_identifier(current_config, cfg_task_id)
 
     shm_bytes = parse_memory_to_bytes(environments.get("WORKER_SHM_MEMORY", "8g"))
     mem_bytes = parse_memory_to_bytes(environments.get("WORKER_RAM_MEMORY", "6g"))
@@ -116,8 +143,13 @@ def execute_container_and_wait(
     environments, shm_bytes, mem_bytes, cpu_cores = prepare_executor_environment(config, current_config, invoker_name)
     timeout_info = resolve_training_timeouts(current_config, config)
 
-    environments["STUDY_ID"] = str(study_id or "")
-    environments["TASK_ID"] = str(task_id or "")
+    raw_sweeper = current_config.get("sweeper")
+    sweeper_cfg: dict[str, Any] = raw_sweeper if isinstance(raw_sweeper, dict) else {}
+    resolved_study_id = str(study_id or current_config.get("study_id") or sweeper_cfg.get("study_name") or "")
+    resolved_task_id = str(task_id or current_config.get("task_id") or "")
+    environments["STUDY_ID"] = resolved_study_id
+    environments["TASK_ID"] = resolved_task_id
+    environments["TRIAL_ID"] = _resolve_trial_identifier(current_config, resolved_task_id)
     environments["RESULTS_DIR"] = results_dir
 
     yaml_path = config.get("yaml_path", "/wyolo/worker/request/train.yaml")
