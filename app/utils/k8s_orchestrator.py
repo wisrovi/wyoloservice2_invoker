@@ -10,6 +10,7 @@ import requests  # pylint: disable=import-error
 from .k8s_manifest_builder import build_k8s_pod_manifest
 from .k8s_monitor import delete_k8s_pod_safely, wait_for_k8s_pod_completion
 from .orchestrator_base import BaseOrchestrator, sanitize_k8s_name
+from .orchestrator_monitoring import record_k8s_pod_in_active_trial
 
 
 # pylint: disable=too-many-arguments,too-many-locals,broad-exception-caught
@@ -75,18 +76,7 @@ class KubernetesOrchestrator(BaseOrchestrator):
         volumes: dict[str, Any],
         command: list[str],
     ) -> str:
-        """Run temporary EDA Pod using in-cluster Kubernetes API.
-
-        Args:
-            image_name (str): Docker image name.
-            name (str): Pod instance base name.
-            environments (dict[str, str]): Runtime environment variables.
-            volumes (dict[str, Any]): Mounted host directories.
-            command (list[str]): CLI command arguments.
-
-        Returns:
-            str: EDA stdout output log.
-        """
+        """Run temporary EDA Pod using in-cluster Kubernetes API."""
         pod_name = sanitize_k8s_name(f"{name}-{self.node_name}")
         delete_k8s_pod_safely(self.base_url, self.namespace, pod_name, self.headers, self.ca_cert)
         cmd_str = " ".join(command) if isinstance(command, list) else str(command)
@@ -139,26 +129,10 @@ class KubernetesOrchestrator(BaseOrchestrator):
         invoker_name: str,
         redis_client: Any,
     ) -> int:
-        """Start the training executor as a Kubernetes Pod pinned to local node.
-
-        Args:
-            image_name (str): Container image to spawn.
-            executor_name (str): Pod instance identifier.
-            environments (dict[str, str]): Environment variables.
-            volumes (dict[str, Any]): Mounted directories.
-            command_str (str): Bash command string.
-            shm_size_bytes (int): Shared memory size in bytes.
-            mem_limit (int): Memory restriction in bytes.
-            cpu_limit (float): Max CPU cores allowed.
-            results_dir (str): Base output directory.
-            timeout_seconds (int): Watchdog timeout.
-            invoker_name (str): Node name.
-            redis_client (Any): Connected Redis client.
-
-        Returns:
-            int: Pod execution exit code.
-        """
-        _ = invoker_name
+        """Start the training executor as a Kubernetes Pod pinned to local node."""
+        environments.setdefault("TASK_ID", "")
+        environments.setdefault("STUDY_ID", "")
+        environments.setdefault("TRIAL_ID", str(environments.get("TASK_ID") or "default"))
         raw_suffix = str(environments.get("TRIAL_ID") or environments.get("TASK_ID") or "default")
         clean_suffix = sanitize_k8s_name(raw_suffix)[:8].strip("-") or "task"
         unique_id = sanitize_k8s_name(f"{clean_suffix}-{int(time.time()) % 100000}")
@@ -202,6 +176,8 @@ class KubernetesOrchestrator(BaseOrchestrator):
                 flush=True,
             )
             return 1
+
+        record_k8s_pod_in_active_trial(redis_client, environments.get("STUDY_ID"), pod_name, environments, invoker_name)
         return wait_for_k8s_pod_completion(
             self.base_url,
             self.namespace,
