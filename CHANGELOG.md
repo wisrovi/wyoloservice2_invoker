@@ -1,5 +1,17 @@
 # Changelog - GPU Invoker (Hive)
 
+## [2.3.10] - 2026-12-02
+### Fixed
+- **`train_on_gpu_simple` Telemetry & Lifecycle Contract (`app/worker_gpu.py`, `app/services/gpu_task_executor.py`):**
+  - Populated `training_config["task_id"]` from `self.request.id` when missing, recorded `study:{study_id}:active_trial`, `study:{study_id}:invoker`, `study:{study_id}:all_invokers`, and `study:{study_id}:config` (`"status": "running"`), and cleaned up `active_trial`, `cluster:active_tasks`, and terminal `study:{study_id}:config` status (`completed` / `cancelled` / `failed`) in `finally:`.
+- **Executor `TASK_ID`/`TRIAL_ID`/`STUDY_ID` Injection, K8s `pod_name` & Live Logs/Epochs (`executor_runner.py`, `k8s_orchestrator.py`, `k8s_monitor.py`, `docker_monitor.py`, `orchestrator_monitoring.py`):**
+  - Injected `TASK_ID`, `STUDY_ID`, and zero-safe `TRIAL_ID` into container/Pod environments and recorded created Kubernetes `pod_name` inside `study:{study_id}:active_trial`.
+  - Extended `check_cancellation_signal` with `study:{study_id}:k8s_kill_signal` and `invoker:{worker_host}:kill_pod_signal`, persisted rolling ~150-line container/Pod logs to `study:{study_id}:logs`, and parsed Ultralytics epoch lines (`current_epoch` / `total_epochs`) into `active_trial` and `progress`.
+- **Kubernetes-Aware `docker_pull_service.py` & Live `nvidia-smi` Telemetry (`docker_pull_service.py`, `gpu_pause_monitor.py`, `gpu_telemetry_ops.py`, `optuna_executor.py`):**
+  - Detected `KUBERNETES_SERVICE_HOST` to skip redundant `/var/run/docker.sock` pulls, prune duplicate `worker_executor` images from `/var/lib/docker`, delete local `wyolo-executor-prepull-*` pods on `K8S_NODE_NAME` for RKE2 `containerd` refresh, and record `invoker:{worker_host}:image_status`.
+  - Streamed live `nvidia-smi` thermal, power, utilization, VRAM, and compute processes (`invoker:{ip}:gpu_processes`), handled `prune_signal` and idle `restart_signal`, and updated `optuna_executor.py` defaults to `POSTGRES_DB=wyoloservice` and `DB_PASSWORD=postgres`.
+- Bumped Invoker version to `v2.3.10`.
+
 ## [2.3.9] - 2026-12-01
 ### Fixed
 - **Cluster Control Broadcast & Task Aliases (`app/worker_gpu.py`):**
