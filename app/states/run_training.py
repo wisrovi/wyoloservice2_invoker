@@ -22,11 +22,16 @@ YAML_PATH = "/wyolo/worker/request/train.yaml"
 __all__ = [
     "DEFAULT_TRAIN_IMAGE",
     "YAML_PATH",
+    "NodeEvictedError",
     "RunTraining",
     "parse_memory_to_bytes",
     "parse_user_train_time_hours",
     "resolve_training_timeouts",
 ]
+
+
+class NodeEvictedError(RuntimeError):
+    """Raised when Kubernetes evicts the executor pod due to host node pressure (e.g. DiskPressure)."""
 
 
 def _raise_for_executor_exit_code(exit_code: Any) -> None:
@@ -40,6 +45,11 @@ def _raise_for_executor_exit_code(exit_code: Any) -> None:
     """
     if not isinstance(exit_code, int) or isinstance(exit_code, bool):
         return
+    if exit_code == 138:
+        raise NodeEvictedError(
+            "Host node evicted executor pod due to DiskPressure or resource pressure "
+            "(host infrastructure issue, not a model or training code failure)."
+        )
     if exit_code == 137:
         raise RuntimeError("Executor terminated by OOMKilled (exit code 137): container exceeded RAM limit.")
     if exit_code == 130:
