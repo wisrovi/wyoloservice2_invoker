@@ -1,5 +1,15 @@
 # Changelog - GPU Invoker (Hive)
 
+## [2.3.11] - 2026-12-14
+### Fixed
+- **Kubernetes Node Eviction (`DiskPressure`) Handling & Auto-Requeue (`app/utils/k8s_monitor.py`, `app/states/run_training.py`, `app/worker_gpu.py`):**
+  - Detected Kubernetes `Evicted` / `DiskPressure` pod status in `extract_pod_termination_info` and `wait_for_k8s_pod_completion`, returning exit code `138` instead of generic `1`.
+  - Added `NodeEvictedError` in `states/run_training.py` with a clear host-infrastructure diagnostic message distinguishing node disk pressure from model/code failures.
+  - Updated `worker_gpu.py` (`_handle_node_eviction`) to automatically cancel public shared-queue consumers (`wyolo_gpu_queue`, `gpus_high`, `gpus_medium`, `gpus_low`) on the evicted node and `Reject(requeue=True)` shared-queue tasks so healthy GPU nodes execute them seamlessly.
+- **Preventive Disk Pressure Threshold (`app/services/gpu_telemetry_ops.py`):**
+  - Aligned `disk_critical` threshold in `update_disk_telemetry` to `< 15%` free or `< 10 GB` free (matching kubelet `imagefs.available` eviction policy) so `pause_monitor_thread` pauses public queues before Kubernetes evicts pods.
+- Bumped Invoker version to `v2.3.11`.
+
 ## [2.3.10] - 2026-12-02
 ### Fixed
 - **`train_on_gpu_simple` Telemetry & Lifecycle Contract (`app/worker_gpu.py`, `app/services/gpu_task_executor.py`):**
