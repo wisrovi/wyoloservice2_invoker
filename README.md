@@ -3,7 +3,7 @@
   <a href="https://wisrovi.dev"><img src="https://img.shields.io/badge/Author-wisrovi.dev-111827?style=for-the-badge&logo=google-chrome&logoColor=white" alt="Portal" /></a>
   <a href="https://orcid.org/0009-0005-0710-1861"><img src="https://img.shields.io/badge/ORCID-0009--0005--0710--1861-A6CE39?style=for-the-badge&logo=orcid&logoColor=white" alt="ORCID" /></a>
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge" alt="License" /></a>
-  <img src="https://img.shields.io/badge/version-v2.3.10-blue.svg?style=for-the-badge" alt="Version" />
+  <img src="https://img.shields.io/badge/version-v2.3.11-blue.svg?style=for-the-badge" alt="Version" />
 </p>
 
 # GPU Invoker (Hive Worker)
@@ -333,6 +333,7 @@ If you use this project in academic research, you are required to cite this repo
 
 
 ## Changelog
+- **v2.3.11 (2026-12-14)**: Added Kubernetes `Evicted`/`DiskPressure` detection (`exit code 138` -> `NodeEvictedError`) in `k8s_monitor.py` and `run_training.py`, automatic public-queue consumer pause + `Reject(requeue=True)` in `worker_gpu.py` so healthy nodes transparently pick up evicted shared-queue jobs, and aligned `disk_critical` (`< 15%` or `< 10 GB` free) in `gpu_telemetry_ops.py` with kubelet's eviction threshold.
 - **v2.3.10 (2026-12-02)**: Completed `train_on_gpu_simple` Redis lifecycle contract (`study:{id}:active_trial`, `study:{id}:invoker`, `study:{id}:all_invokers`, `cluster:active_tasks` cleanup, and `study:{id}:config` status transitions), injected `TASK_ID`/`STUDY_ID`/`TRIAL_ID` into Docker and Kubernetes executors while recording K8s `pod_name` in `active_trial`, added real-time log tailing (`study:{id}:logs`) and Ultralytics epoch parsing (`current_epoch`/`total_epochs` in `active_trial` and `progress`), expanded cancellation checks (`k8s_kill_signal`, `kill_pod_signal`), made `docker_pull_service.py` Kubernetes/RKE2 `containerd`-aware (deleting `wyolo-executor-prepull-*` pods and removing duplicate `/var/lib/docker` images while recording `invoker:{host}:image_status`), added live `nvidia-smi` thermal/power/process telemetry (`invoker:{ip}:gpu_processes`) plus `prune_signal`/`restart_signal` handlers, and aligned `optuna_executor.py` PostgreSQL defaults (`POSTGRES_DB=wyoloservice`).
 - **v2.3.9 (2026-12-01)**: Restored `@control_command` registration for `force_docker_pull` broadcast updates alongside `tasks.force_docker_pull`, registered dual task names (`tasks.run_eda`/`run_eda` and `tasks.run_llm_analizer`/`run_llm_analizer`), restored startup physical hardware and version Redis registration while preserving operator resource limits, wired live Redis client into `executor_runner.py` for real-time cancellation and telemetry, capped Kubernetes `/dev/shm` `sizeLimit` to at most 50% of container RAM limit to prevent cgroup OOMKills, added explicit `OOMKilled` (exit code 137) error reporting and pod cleanup, aligned `DEFAULT_TRAIN_IMAGE` to `worker_executor_v1.0.0`, and reused persistent Redis connections in the pause monitor thread.
 - **v2.3.8 (2026-11-16)**: Added host-level `extras/` cleanup in `results_dir` before trial dispatch to prevent residual model focus and post-train artifacts from prior studies from polluting subsequent experiments.
