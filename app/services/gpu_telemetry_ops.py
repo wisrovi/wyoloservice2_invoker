@@ -65,8 +65,8 @@ def update_disk_telemetry(redis_client: Any, res_key: str, check_path: str) -> b
         free_gb = du.free / (1024**3)
         total_gb = du.total / (1024**3)
         free_pct = (du.free / du.total) * 100.0 if du.total > 0 else 0.0
-        disk_warning = free_pct < 10.0 or free_gb < 5.0
-        disk_critical = free_pct < 5.0 or free_gb < 2.0
+        disk_warning = free_pct < 20.0 or free_gb < 15.0
+        disk_critical = free_pct < 15.0 or free_gb < 10.0
         redis_client.hset(
             res_key,
             mapping={
