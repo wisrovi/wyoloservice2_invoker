@@ -62,6 +62,8 @@ def extract_pod_termination_info(status_obj: dict[str, Any]) -> tuple[int | None
 
     pod_reason = str(status_obj.get("reason") or "")
     pod_message = str(status_obj.get("message") or "")
+    if pod_reason == "Evicted" or "DiskPressure" in pod_message:
+        return 138, f"Evicted:{pod_message}" if pod_message else "Evicted"
     if "OOMKilled" in pod_reason or "OOMKilled" in pod_message:
         return 137, "OOMKilled"
     return None, ""
@@ -150,6 +152,12 @@ def wait_for_k8s_pod_completion(
                             flush=True,
                         )
                         return 137
+                    if term_code == 138 or term_reason.startswith("Evicted"):
+                        print(
+                            f"[INVOKER] ERROR: Pod {pod_name} evicted by host node ({term_reason}).",
+                            flush=True,
+                        )
+                        return 138
                     if term_code is not None:
                         return 1 if (phase == "Failed" and term_code == 0) else term_code
                     return 0 if phase == "Succeeded" else 1
