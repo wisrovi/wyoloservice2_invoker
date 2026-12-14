@@ -93,7 +93,7 @@ def test_worker_gpu_control_command_and_task_aliases():
     import celery_config
     import worker_gpu
 
-    assert worker_gpu.VERSION == "v2.3.10"  # nosec B101
+    assert worker_gpu.VERSION == "v2.3.11"  # nosec B101
     assert "force_docker_pull" in Panel.data  # nosec B101
     assert "tasks.force_docker_pull" in celery_config.app.tasks  # nosec B101
     assert "tasks.run_eda" in celery_config.app.tasks  # nosec B101
@@ -362,6 +362,7 @@ def test_pause_monitor_reuses_redis_and_handles_live_telemetry_and_signals():
         patch("services.gpu_pause_monitor.create_wredis_client", return_value=fake_redis) as mock_from_url,
         patch("services.gpu_pause_monitor.check_gpu_health", return_value=(True, "RTX 4090")),
         patch("services.gpu_pause_monitor.update_live_gpu_telemetry"),
+        patch("services.gpu_pause_monitor.update_disk_telemetry", return_value=False),
         patch("services.gpu_pause_monitor.time.sleep", side_effect=stop_after_two_ticks),
     ):
         with pytest.raises(KeyboardInterrupt):
@@ -416,3 +417,28 @@ def test_wredis_client_factory_instantiates_redis_hash_manager():
         mock_cls.assert_called_once_with(host="192.168.10.252", port=23437, db=2, verbose=False)
         assert client is mock_hm.redis_client  # nosec B101
         assert mock_hm.redis_client.connection_pool.connection_kwargs["socket_timeout"] == 4.0  # nosec B101
+
+
+def test_evicted_pod_detection_and_disk_critical_threshold(monkeypatch):
+    """Validates K8s Evicted/DiskPressure exit code 138, NodeEvictedError, and 15% disk_critical threshold."""
+    from types import SimpleNamespace
+
+    from services.gpu_telemetry_ops import update_disk_telemetry
+    from states.run_training import NodeEvictedError, _raise_for_executor_exit_code
+    from utils.k8s_monitor import extract_pod_termination_info
+
+    code, reason = extract_pod_termination_info(
+        {"phase": "Failed", "reason": "Evicted", "message": "The node had condition: [DiskPressure]."}
+    )
+    assert code == 138  # nosec B101
+    assert "Evicted" in reason  # nosec B101
+
+    with pytest.raises(NodeEvictedError, match="DiskPressure"):
+        _raise_for_executor_exit_code(138)
+
+    fake_redis = MagicMock()
+    monkeypatch.setattr(
+        "services.gpu_telemetry_ops.shutil.disk_usage",
+        lambda _path: SimpleNamespace(total=100 * 1024**3, used=90 * 1024**3, free=10 * 1024**3),
+    )
+    assert update_disk_telemetry(fake_redis, "invoker:192.168.3.75:resources", "/") is True  # nosec B101
