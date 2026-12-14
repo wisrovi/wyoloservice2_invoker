@@ -10,6 +10,7 @@ from typing import Any
 
 import yaml
 from celery import Task
+from celery.exceptions import Reject
 from celery.signals import worker_ready
 from celery.worker.control import control_command
 from celery_config import app
@@ -25,11 +26,26 @@ from services.gpu_task_executor import (
 )
 from services.gpu_telemetry_ops import decrement_active_executor_tasks, increment_active_executor_tasks
 from services.optuna_executor import run_optuna_study
-from states.run_training import resolve_training_timeouts
+from states.run_training import NodeEvictedError, resolve_training_timeouts
 from utils.wredis_client import create_wredis_client
 
-VERSION = "v2.3.10"
+VERSION = "v2.3.11"
 PRIVATE_QUEUE = os.getenv("WORKER_HOST", "unknown")
+PUBLIC_SHARED_QUEUES = ("wyolo_gpu_queue", "gpus_high", "gpus_medium", "gpus_low", "gpus")
+
+
+def _handle_node_eviction(task: Task, exc: NodeEvictedError) -> None:
+    """Pause unhealthy node public queues and requeue shared-queue tasks after K8s eviction."""
+    delivery = getattr(task.request, "delivery_info", None) or {}
+    routing_key = str(delivery.get("routing_key") or "")
+    hostname = getattr(task.request, "hostname", None)
+    if routing_key in PUBLIC_SHARED_QUEUES:
+        if hostname:
+            for q_name in ("wyolo_gpu_queue", "gpus_high", "gpus_medium", "gpus_low"):
+                with contextlib.suppress(Exception):
+                    app.control.cancel_consumer(q_name, destination=[hostname])
+        raise Reject(str(exc), requeue=True) from exc
+    raise exc
 
 CONFIG: dict[str, Any] = {}
 if os.path.exists("config.yaml"):
@@ -95,6 +111,8 @@ def train_on_gpu(self: Task, training_config: dict[str, Any]) -> dict[str, Any]:
         if isinstance(result, dict) and "llm_report" in result:
             self.update_state(state="SUCCESS", meta={"status": "completed", "accuracy": result.get("accuracy", 0.0)})
         return result
+    except NodeEvictedError as exc:
+        _handle_node_eviction(self, exc)
     except Exception as exc:
         if "cancelled" in str(exc).lower() or "exit code 130" in str(exc).lower():
             final_status = "cancelled"
@@ -135,6 +153,8 @@ def train_on_gpu_simple(self: Task, training_config: dict[str, Any]) -> dict[str
         else:
             final_status = "completed"
         return res
+    except NodeEvictedError as exc:
+        _handle_node_eviction(self, exc)
     except Exception as exc:
         if "cancelled" in str(exc).lower() or "exit code 130" in str(exc).lower():
             final_status = "cancelled"
