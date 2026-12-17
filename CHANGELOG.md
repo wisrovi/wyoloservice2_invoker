@@ -1,5 +1,58 @@
 # Changelog - GPU Invoker (Hive)
 
+## [2.3.11] - 2026-12-14
+### Fixed
+- **Kubernetes Node Eviction (`DiskPressure`) Handling & Auto-Requeue (`app/utils/k8s_monitor.py`, `app/states/run_training.py`, `app/worker_gpu.py`):**
+  - Detected Kubernetes `Evicted` / `DiskPressure` pod status in `extract_pod_termination_info` and `wait_for_k8s_pod_completion`, returning exit code `138` instead of generic `1`.
+  - Added `NodeEvictedError` in `states/run_training.py` with a clear host-infrastructure diagnostic message distinguishing node disk pressure from model/code failures.
+  - Updated `worker_gpu.py` (`_handle_node_eviction`) to automatically cancel public shared-queue consumers (`wyolo_gpu_queue`, `gpus_high`, `gpus_medium`, `gpus_low`) on the evicted node and `Reject(requeue=True)` shared-queue tasks so healthy GPU nodes execute them seamlessly.
+- **Preventive Disk Pressure Threshold (`app/services/gpu_telemetry_ops.py`):**
+  - Aligned `disk_critical` threshold in `update_disk_telemetry` to `< 15%` free or `< 10 GB` free (matching kubelet `imagefs.available` eviction policy) so `pause_monitor_thread` pauses public queues before Kubernetes evicts pods.
+- Bumped Invoker version to `v2.3.11`.
+
+## [2.3.10] - 2026-12-02
+### Fixed
+- **`train_on_gpu_simple` Telemetry & Lifecycle Contract (`app/worker_gpu.py`, `app/services/gpu_task_executor.py`):**
+  - Populated `training_config["task_id"]` from `self.request.id` when missing, recorded `study:{study_id}:active_trial`, `study:{study_id}:invoker`, `study:{study_id}:all_invokers`, and `study:{study_id}:config` (`"status": "running"`), and cleaned up `active_trial`, `cluster:active_tasks`, and terminal `study:{study_id}:config` status (`completed` / `cancelled` / `failed`) in `finally:`.
+- **Executor `TASK_ID`/`TRIAL_ID`/`STUDY_ID` Injection, K8s `pod_name` & Live Logs/Epochs (`executor_runner.py`, `k8s_orchestrator.py`, `k8s_monitor.py`, `docker_monitor.py`, `orchestrator_monitoring.py`):**
+  - Injected `TASK_ID`, `STUDY_ID`, and zero-safe `TRIAL_ID` into container/Pod environments and recorded created Kubernetes `pod_name` inside `study:{study_id}:active_trial`.
+  - Extended `check_cancellation_signal` with `study:{study_id}:k8s_kill_signal` and `invoker:{worker_host}:kill_pod_signal`, persisted rolling ~150-line container/Pod logs to `study:{study_id}:logs`, and parsed Ultralytics epoch lines (`current_epoch` / `total_epochs`) into `active_trial` and `progress`.
+- **Kubernetes-Aware `docker_pull_service.py` & Live `nvidia-smi` Telemetry (`docker_pull_service.py`, `gpu_pause_monitor.py`, `gpu_telemetry_ops.py`, `optuna_executor.py`):**
+  - Detected `KUBERNETES_SERVICE_HOST` to skip redundant `/var/run/docker.sock` pulls, prune duplicate `worker_executor` images from `/var/lib/docker`, delete local `wyolo-executor-prepull-*` pods on `K8S_NODE_NAME` for RKE2 `containerd` refresh, and record `invoker:{worker_host}:image_status`.
+  - Streamed live `nvidia-smi` thermal, power, utilization, VRAM, and compute processes (`invoker:{ip}:gpu_processes`), handled `prune_signal` and idle `restart_signal`, and updated `optuna_executor.py` defaults to `POSTGRES_DB=wyoloservice` and `DB_PASSWORD=postgres`.
+- Bumped Invoker version to `v2.3.10`.
+
+## [2.3.9] - 2026-12-01
+### Fixed
+- **Cluster Control Broadcast & Task Aliases (`app/worker_gpu.py`):**
+  - Restored `@control_command` handler for `force_docker_pull` so `app.control.broadcast("force_docker_pull", ...)` executes cleanly across all invoker workers while keeping `tasks.force_docker_pull` task compatibility.
+  - Registered standalone tasks under both `tasks.run_eda` / `run_eda` and `tasks.run_llm_analizer` / `run_llm_analizer`.
+  - Restored startup hardware and version metadata registration (`register_startup_metadata`) in Redis upon `@worker_ready`, refreshing physical host capacities while preserving existing operator limits (`max_gpu_percent`, `max_ram`, `max_cpu_cores`, `shm_size_gb`, `pause_state`, `pause_until`).
+- **Live Cancellation, Cgroup `/dev/shm` OOM Protection & Exit Code 137 Diagnostics:**
+  - Passed an active Redis client into `orchestrator.start_executor(...)` in `executor_runner.py` enabling live task/study cancellation and telemetry snapshots.
+  - Sanitized Kubernetes Pod `unique_id` via `sanitize_k8s_name` and capped `/dev/shm` `sizeLimit` to `max(1, int(ram_limit_gib * 0.5))` GiB so shared memory tmpfs never starves container cgroup RAM limits.
+  - Detected `OOMKilled` / exit code `137` in `k8s_monitor.py` and `run_training.py`, deleting terminated pods after log capture and raising an explicit `RuntimeError` instead of a misleading missing `results.json` error.
+  - Aligned `DEFAULT_TRAIN_IMAGE` to `wisrovi/train_service:worker_executor_v1.0.0`.
+- **Redis Connection Reuse & Dynamic Resource URL:**
+  - Reused a single Redis client instance across iterations in `pause_monitor_thread` (reconnecting on error), honored `invoker:{ip}:pause` when `pause_state == "active"`, and resolved `redis_url` from `CONTROL_HOST` with default port `23437` in `training_resources.py`.
+  - Migrated all direct `redis` client imports across Invoker services, utilities, and CLI helpers to corporate `wredis` (`wredis==1.1.1` / `RedisHashManager`).
+- Bumped Invoker version to `v2.3.9`.
+
+## [2.3.8] - 2026-11-16
+### Fixed
+- **Host Results Extras Isolation:** In `RunTraining`, automatically wipe stale host directories in `extras/` within `results_dir` before starting container trials to avoid residual artifacts from prior studies persisting across runs.
+- Bumped Invoker version to `v2.3.8`.
+
+## [2.3.7] - 2026-11-06
+### Fixed
+- **Kubernetes Pod Lifecycle & Monitoring:**
+  - Guaranteed unique pod naming (`{pod_base}-{unique_id}`) preventing HTTP 409 Conflict with terminating pods.
+  - Pod log retrieval prior to safe pod deletion on both Succeeded and Failed states for full execution observability.
+  - Streamlined container start command eliminating nested shell wrappers and enabling transparent background execution.
+
+### Version Update
+- Bumped Invoker version to `v2.3.7`.
+
 ## [2.3.6] - 2026-11-03
 ### Added
 - **Simplified Training Configuration Delivery:** Verified that `RunTraining` cleanly serializes and delivers minimal YAML configurations (where `batch` is omitted for AutoBatch and `style`/`task` is preserved) to the Docker executor volume (`config_train.yaml` and `config.json`).

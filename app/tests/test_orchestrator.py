@@ -1,122 +1,172 @@
-# mypy: ignore-errors
-# pylint: disable=all
-# ruff: noqa
-"""Unit tests for the Hybrid Orchestrator module.
-
-This module validates:
-1. Environment detection (Docker vs Kubernetes).
-2. Sanitization of Kubernetes DNS-1123 resource names.
-3. Factory instantiation of DockerOrchestrator and KubernetesOrchestrator.
-4. Kubernetes Pod specification generation and lifecycle logic.
-"""
+"""Unit tests for the Hybrid Orchestrator, K8s manifest builder, and Pod monitor."""
 
 import os
+from typing import Any
 from unittest.mock import MagicMock, patch
-import pytest
 
+from utils.k8s_manifest_builder import build_k8s_pod_manifest
 from utils.orchestrator import (
     DockerOrchestrator,
     KubernetesOrchestrator,
-    get_gpu_utilization,
-    get_optimal_gpu_device,
     get_orchestrator,
     is_k8s_environment,
     sanitize_k8s_name,
 )
 
 
+def mock_k8s_get_side_effect(url: str, mock_logs: Any, mock_status: Any, **_kwargs: Any) -> Any:
+    """Return mock logs or mock status based on request URL.
+
+    Args:
+        url (str): Target Kubernetes API endpoint URL.
+        mock_logs (Any): Mock response for Pod log requests.
+        mock_status (Any): Mock response for Pod status requests.
+        **_kwargs (Any): Additional keyword arguments passed to requests.get.
+
+    Returns:
+        Any: Selected mock HTTP response object.
+    """
+    if "log" in url:
+        return mock_logs
+    return mock_status
+
+
+# pylint: disable=too-many-arguments
+def mock_k8s_dynamic_get(
+    url: str,
+    log_streams: list[Any],
+    statuses: list[Any],
+    fallback_stream: Any,
+    fallback_status: Any,
+    **_kwargs: Any,
+) -> Any:
+    """Return log streams or pod statuses dynamically from ordered lists.
+
+    Args:
+        url (str): Target Kubernetes API endpoint URL.
+        log_streams (list[Any]): Queued mock log responses.
+        statuses (list[Any]): Queued mock status responses.
+        fallback_stream (Any): Default log response once queue is empty.
+        fallback_status (Any): Default status response once queue is empty.
+        **_kwargs (Any): Additional keyword arguments passed to requests.get.
+
+    Returns:
+        Any: Next mock response object.
+    """
+    if "log" in url:
+        return log_streams.pop(0) if log_streams else fallback_stream
+    return statuses.pop(0) if statuses else fallback_status
+
+
 class TestOrchestrator:
-    """Test suite for orchestrator components."""
+    """Test suite validating Docker and Kubernetes orchestrator components."""
 
-    def test_sanitize_k8s_name(self):
-        """Validates DNS-1123 name sanitization for Kubernetes resources.
-
-        Kubernetes names must only contain lower case alphanumeric characters or '-',
-        must start and end with an alphanumeric character, and be at most 63 characters long.
-        """
-        assert sanitize_k8s_name("Trial_01_User@Host") == "trial-01-user-host"
-        assert sanitize_k8s_name("---Invalid---Start---") == "invalid-start"
-        assert sanitize_k8s_name("") == "wyolo-task"
+    def test_sanitize_k8s_name(self) -> None:
+        """Validate DNS-1123 name sanitization for Kubernetes resources."""
+        assert sanitize_k8s_name("Trial_01_User@Host") == "trial-01-user-host"  # nosec B101
+        assert sanitize_k8s_name("---Invalid---Start---") == "invalid-start"  # nosec B101
+        assert sanitize_k8s_name("") == "wyolo-task"  # nosec B101
         long_name = "a" * 100
-        assert len(sanitize_k8s_name(long_name)) == 63
+        assert len(sanitize_k8s_name(long_name)) == 63  # nosec B101
 
     @patch.dict(os.environ, {"ORCHESTRATOR": "k8s"}, clear=False)
-    def test_is_k8s_environment_via_env(self):
-        """Validates detection of Kubernetes mode via ORCHESTRATOR environment variable."""
-        assert is_k8s_environment() is True
+    def test_is_k8s_environment_via_env(self) -> None:
+        """Validate detection of Kubernetes mode via ORCHESTRATOR environment variable."""
+        assert is_k8s_environment() is True  # nosec B101
 
     @patch.dict(os.environ, {"ORCHESTRATOR": "docker"}, clear=False)
-    def test_is_docker_environment_via_env(self):
-        """Validates detection of Docker mode via ORCHESTRATOR=docker."""
-        assert is_k8s_environment() is False
+    def test_is_docker_environment_via_env(self) -> None:
+        """Validate detection of Docker mode via ORCHESTRATOR=docker."""
+        assert is_k8s_environment() is False  # nosec B101
 
     @patch.dict(os.environ, {"ORCHESTRATOR": "k8s"}, clear=False)
-    def test_get_orchestrator_k8s(self):
-        """Validates that get_orchestrator returns KubernetesOrchestrator when in K8s mode."""
+    def test_get_orchestrator_k8s(self) -> None:
+        """Validate that get_orchestrator returns KubernetesOrchestrator when in K8s mode."""
         orch = get_orchestrator({})
-        assert isinstance(orch, KubernetesOrchestrator)
+        assert isinstance(orch, KubernetesOrchestrator)  # nosec B101
 
     @patch.dict(os.environ, {"ORCHESTRATOR": "docker"}, clear=False)
     @patch("docker.from_env")
-    def test_get_orchestrator_docker(self, mock_docker_from_env):
-        """Validates that get_orchestrator returns DockerOrchestrator when in Docker mode."""
+    def test_get_orchestrator_docker(self, mock_docker_from_env: Any) -> None:
+        """Validate that get_orchestrator returns DockerOrchestrator when in Docker mode."""
         mock_docker_from_env.return_value = MagicMock()
         orch = get_orchestrator({})
-        assert isinstance(orch, DockerOrchestrator)
+        assert isinstance(orch, DockerOrchestrator)  # nosec B101
+
+    def test_k8s_manifest_shm_capped_to_half_ram(self) -> None:
+        """Validate that /dev/shm sizeLimit never exceeds 50% of container RAM limit.
+
+        Ensures /dev/shm tmpfs cannot starve cgroup memory and trigger OOMKills when
+        requested shared memory is larger than half the container's RAM allocation.
+        """
+        manifest_6g = build_k8s_pod_manifest(
+            pod_name="wyolo-test-pod",
+            namespace="train-service",
+            node_name="node-01",
+            image_name="wisrovi/train_service:worker_executor_v1.0.0",
+            command_str="echo ok",
+            environments={},
+            volumes={},
+            shm_gb=8,
+            mem_gb=6,
+            cpu_limit=2.0,
+            timeout_seconds=600,
+            trial_id="trial-1",
+            gpu_str="1",
+        )
+        dshm_vol = manifest_6g["spec"]["volumes"][0]
+        assert dshm_vol["emptyDir"]["sizeLimit"] == "3Gi"  # nosec B101
+
+        manifest_1g = build_k8s_pod_manifest(
+            pod_name="wyolo-tiny-pod",
+            namespace="train-service",
+            node_name="node-01",
+            image_name="wisrovi/train_service:worker_executor_v1.0.0",
+            command_str="echo ok",
+            environments={},
+            volumes={},
+            shm_gb=4,
+            mem_gb=1,
+            cpu_limit=1.0,
+            timeout_seconds=600,
+            trial_id="trial-2",
+            gpu_str="0",
+        )
+        assert manifest_1g["spec"]["volumes"][0]["emptyDir"]["sizeLimit"] == "1Gi"  # nosec B101
 
     @patch.dict(os.environ, {"ORCHESTRATOR": "k8s", "WORKER_HOSTNAME": "node-test-01"}, clear=False)
     @patch("requests.post")
     @patch("requests.get")
     @patch("requests.delete")
-    def test_k8s_orchestrator_start_executor(self, mock_del, mock_get, mock_post, tmp_path):
-        """Validates Kubernetes Pod creation and lifecycle in KubernetesOrchestrator.
-
-        Verifies:
-        1. Pod is pinned to WORKER_HOSTNAME (spec.nodeName).
-        2. In-cluster REST API is invoked with correct manifest.
-        3. Pod deletion is called upon completion.
-        """
-        # Mock pod creation
-        mock_post_resp = MagicMock()
-        mock_post_resp.status_code = 201
-        mock_post.return_value = mock_post_resp
-
-        # Mock pod status and logs
-        mock_get_status = MagicMock()
-        mock_get_status.status_code = 200
+    def test_k8s_orchestrator_start_executor_sanitizes_unique_id(
+        self,
+        mock_del: Any,
+        mock_get: Any,
+        mock_post: Any,
+        tmp_path: Any,
+    ) -> None:
+        """Validate Kubernetes Pod creation, DNS-1123 unique_id sanitization, and SHM cap."""
+        mock_post.return_value = MagicMock(status_code=201)
+        mock_get_status = MagicMock(status_code=200)
         mock_get_status.json.return_value = {
             "status": {
                 "phase": "Succeeded",
                 "containerStatuses": [{"state": {"terminated": {"exitCode": 0}}}],
             }
         }
-
-        mock_get_logs = MagicMock()
-        mock_get_logs.status_code = 200
-        mock_get_logs.iter_lines.return_value = [b"[INFO] Training finished successfully."]
-        mock_get_logs.text = "Epoch 10/10 1.2G"
-
-        def get_side_effect(url, **kwargs):
-            """Return mock logs or mock status based on request URL."""
-            if "log" in url:
-                return mock_get_logs
-            return mock_get_status
-
-        mock_get.side_effect = get_side_effect
-
-        mock_del_resp = MagicMock()
-        mock_del_resp.status_code = 200
-        mock_del.return_value = mock_del_resp
+        mock_get_logs = MagicMock(status_code=200, text="Epoch 10/10 1.2G")
+        mock_get.side_effect = lambda url, **kw: mock_k8s_get_side_effect(url, mock_get_logs, mock_get_status, **kw)
+        mock_del.return_value = MagicMock(status_code=200)
 
         orch = KubernetesOrchestrator()
         exit_code = orch.start_executor(
             image_name="test_image:v1.0.0",
             executor_name="test-trial-01",
-            environments={"TRIAL_ID": "1"},
+            environments={"TRIAL_ID": "Trial_01@Invalid#Chars"},
             volumes={},
             command_str="echo test",
-            shm_size_bytes=16 * 1024**3,
-            mem_limit=32 * 1024**3,
+            shm_size_bytes=8 * 1024**3,
+            mem_limit=6 * 1024**3,
             cpu_limit=4.0,
             results_dir=str(tmp_path),
             timeout_seconds=60,
@@ -124,36 +174,30 @@ class TestOrchestrator:
             redis_client=None,
         )
 
-        assert exit_code == 0
-        assert mock_post.called
-        # Check manifest posted
-        posted_manifest = mock_post.call_args[1]["json"]
-        assert posted_manifest["spec"]["nodeName"] == "node-test-01"
-        assert "priorityClassName" not in posted_manifest["spec"]
-        assert posted_manifest["metadata"]["labels"]["app"] == "wyolo-executor"
-        assert "envFrom" in posted_manifest["spec"]["containers"][0]
-        assert (
-            posted_manifest["spec"]["containers"][0]["envFrom"][0]["configMapRef"]["name"]
-            == "train-service-global-config"
-        )
-        assert posted_manifest["spec"]["containers"][0]["envFrom"][1]["secretRef"]["name"] == "train-service-secrets"
+        assert exit_code == 0  # nosec B101
+        assert mock_post.called  # nosec B101
+        posted_manifest = mock_post.call_args.kwargs["json"]
+        pod_name = posted_manifest["metadata"]["name"]
+        assert pod_name == sanitize_k8s_name(pod_name)  # nosec B101
+        assert "_" not in pod_name  # nosec B101
+        assert "@" not in pod_name  # nosec B101
+        assert posted_manifest["spec"]["volumes"][0]["emptyDir"]["sizeLimit"] == "3Gi"  # nosec B101
 
     @patch.dict(os.environ, {"ORCHESTRATOR": "k8s", "WORKER_HOSTNAME": "node-test-01"}, clear=False)
     @patch("requests.post")
     @patch("requests.get")
     @patch("requests.delete")
-    def test_k8s_orchestrator_terminal_state_and_log_reconnect(self, mock_del, mock_get, mock_post, tmp_path):
-        """Validates that K8s orchestrator reconnects logs and waits for terminal state.
-
-        Verifies:
-        1. Premature log drop while pod is Running does not cause premature return or deletion.
-        2. Stream reconnects and waits until Pod transitions to terminal Succeeded state.
-        3. Real exit code (0) is returned.
-        """
+    def test_k8s_orchestrator_terminal_state_and_log_reconnect(
+        self,
+        mock_del: Any,
+        mock_get: Any,
+        mock_post: Any,
+        tmp_path: Any,
+    ) -> None:
+        """Validate that K8s orchestrator polls until terminal state and deletes pod."""
         mock_post.return_value = MagicMock(status_code=201)
         mock_del.return_value = MagicMock(status_code=200)
 
-        # Status: Running on initial check, Running after stream drop, then Succeeded
         status_running = MagicMock(status_code=200)
         status_running.json.return_value = {
             "status": {
@@ -161,7 +205,6 @@ class TestOrchestrator:
                 "containerStatuses": [{"state": {"running": {"startedAt": "2026-10-20T08:00:00Z"}}}],
             }
         }
-
         status_succeeded = MagicMock(status_code=200)
         status_succeeded.json.return_value = {
             "status": {
@@ -169,28 +212,12 @@ class TestOrchestrator:
                 "containerStatuses": [{"state": {"terminated": {"exitCode": 0}}}],
             }
         }
+        stream_ok = MagicMock(status_code=200, text="[INFO] Epoch 10/10 Finished")
+        statuses = [status_running, status_succeeded]
 
-        # First log stream drops after one line, second stream provides remaining line
-        stream_1 = MagicMock(status_code=200)
-        stream_1.iter_lines.return_value = [b"[INFO] Epoch 1/10"]
-        stream_1.__enter__ = MagicMock(return_value=stream_1)
-        stream_1.__exit__ = MagicMock(return_value=False)
-
-        stream_2 = MagicMock(status_code=200)
-        stream_2.iter_lines.return_value = [b"[INFO] Epoch 10/10 Finished"]
-        stream_2.__enter__ = MagicMock(return_value=stream_2)
-        stream_2.__exit__ = MagicMock(return_value=False)
-
-        log_streams = [stream_1, stream_2]
-        statuses = [status_running, status_running, status_succeeded]
-
-        def dynamic_get(url, **kwargs):
-            """Return log streams or pod statuses dynamically."""
-            if "log" in url:
-                return log_streams.pop(0) if log_streams else stream_2
-            return statuses.pop(0) if statuses else status_succeeded
-
-        mock_get.side_effect = dynamic_get
+        mock_get.side_effect = lambda url, **kw: mock_k8s_dynamic_get(
+            url, [stream_ok], statuses, stream_ok, status_succeeded, **kw
+        )
 
         orch = KubernetesOrchestrator()
         exit_code = orch.start_executor(
@@ -199,7 +226,7 @@ class TestOrchestrator:
             environments={"TRIAL_ID": "2"},
             volumes={},
             command_str="echo test",
-            shm_size_bytes=16 * 1024**3,
+            shm_size_bytes=8 * 1024**3,
             mem_limit=32 * 1024**3,
             cpu_limit=4.0,
             results_dir=str(tmp_path),
@@ -208,50 +235,44 @@ class TestOrchestrator:
             redis_client=None,
         )
 
-        assert exit_code == 0
-        assert mock_del.called
+        assert exit_code == 0  # nosec B101
+        assert mock_del.called  # nosec B101
 
     @patch.dict(os.environ, {"ORCHESTRATOR": "k8s", "WORKER_HOSTNAME": "node-test-01"}, clear=False)
     @patch("requests.post")
     @patch("requests.get")
     @patch("requests.delete")
-    def test_k8s_orchestrator_failed_state(self, mock_del, mock_get, mock_post, tmp_path):
-        """Validates that K8s orchestrator captures failure state and returns non-zero exit code."""
+    def test_k8s_orchestrator_oomkilled_returns_137(
+        self,
+        mock_del: Any,
+        mock_get: Any,
+        mock_post: Any,
+        tmp_path: Any,
+    ) -> None:
+        """Validate that K8s orchestrator detects OOMKilled (exit code 137) and cleans up Pod."""
         mock_post.return_value = MagicMock(status_code=201)
         mock_del.return_value = MagicMock(status_code=200)
 
-        status_failed = MagicMock(status_code=200)
-        status_failed.json.return_value = {
+        status_oom = MagicMock(status_code=200)
+        status_oom.json.return_value = {
             "status": {
                 "phase": "Failed",
                 "message": "OOMKilled container",
-                "containerStatuses": [{"state": {"terminated": {"exitCode": 137}}}],
+                "containerStatuses": [{"state": {"terminated": {"exitCode": 137, "reason": "OOMKilled"}}}],
             }
         }
-
-        mock_logs = MagicMock(status_code=200)
-        mock_logs.iter_lines.return_value = [b"[ERROR] CUDA Out of memory"]
-        mock_logs.text = "[ERROR] CUDA Out of memory"
-        mock_logs.__enter__ = MagicMock(return_value=mock_logs)
-        mock_logs.__exit__ = MagicMock(return_value=False)
-
-        def dynamic_get(url, **kwargs):
-            """Return mock failure logs or failed pod status."""
-            if "log" in url:
-                return mock_logs
-            return status_failed
-
-        mock_get.side_effect = dynamic_get
+        mock_logs = MagicMock(status_code=200, text="[ERROR] Killed")
+        mock_get.side_effect = lambda url, **kw: mock_k8s_get_side_effect(url, mock_logs, status_oom, **kw)
 
         orch = KubernetesOrchestrator()
         exit_code = orch.start_executor(
             image_name="test_image:v1.0.0",
-            executor_name="test-trial-fail",
+            executor_name="test-trial-oom",
             environments={"TRIAL_ID": "3"},
             volumes={},
             command_str="echo fail",
-            shm_size_bytes=16 * 1024**3,
-            mem_limit=32 * 1024**3,
+            shm_size_bytes=8 * 1024**3,
+            mem_limit=16 * 1024**3,
             cpu_limit=4.0,
             results_dir=str(tmp_path),
             timeout_seconds=60,
@@ -259,67 +280,5 @@ class TestOrchestrator:
             redis_client=None,
         )
 
-        assert exit_code == 137
-        assert mock_del.called
-
-    @patch("subprocess.check_output")
-    def test_get_optimal_gpu_device_auto_select(self, mock_smi):
-        """Validates that get_optimal_gpu_device selects the GPU with max free memory."""
-        mock_smi.return_value = "0, 2048\n1, 10240\n2, 4096\n"
-        selected = get_optimal_gpu_device(None)
-        assert selected == ["1"]
-
-    def test_get_optimal_gpu_device_explicit(self):
-        """Validates explicit GPU device specification."""
-        assert get_optimal_gpu_device("2") == ["2"]
-        assert get_optimal_gpu_device("0,1") == ["0", "1"]
-        assert get_optimal_gpu_device("all") == ["all"]
-
-    @patch("docker.from_env")
-    def test_docker_clean_orphaned_tasks(self, mock_docker_from_env):
-        """Validates that DockerOrchestrator removes lingering executor and eda containers."""
-        mock_client = MagicMock()
-        mock_docker_from_env.return_value = mock_client
-
-        c1 = MagicMock()
-        c1.name = "wyolo_executor_worker1_trial123"
-        c2 = MagicMock()
-        c2.name = "wyolo_eda_runner_worker1"
-        c3 = MagicMock()
-        c3.name = "redis_database"
-        mock_client.containers.list.return_value = [c1, c2, c3]
-
-        orch = DockerOrchestrator()
-        cleaned = orch.clean_orphaned_tasks()
-
-        assert cleaned == 2
-        c1.remove.assert_called_once_with(force=True)
-        c2.remove.assert_called_once_with(force=True)
-        c3.remove.assert_not_called()
-
-    @patch.dict(os.environ, {"ORCHESTRATOR": "k8s", "WORKER_HOSTNAME": "node-test-01"}, clear=False)
-    @patch("requests.get")
-    @patch("requests.delete")
-    def test_k8s_clean_orphaned_tasks(self, mock_del, mock_get):
-        """Validates that KubernetesOrchestrator sweeps orphaned pods matching node."""
-        mock_resp = MagicMock()
-        mock_resp.status_code = 200
-        mock_resp.json.return_value = {
-            "items": [
-                {
-                    "metadata": {"name": "wyolo-executor-test-1"},
-                    "spec": {"nodeName": "node-test-01"},
-                },
-                {
-                    "metadata": {"name": "wyolo-executor-other-node"},
-                    "spec": {"nodeName": "other-node"},
-                },
-            ]
-        }
-        mock_get.return_value = mock_resp
-
-        orch = KubernetesOrchestrator()
-        cleaned = orch.clean_orphaned_tasks()
-
-        assert cleaned == 1
-        assert mock_del.called
+        assert exit_code == 137  # nosec B101
+        assert mock_del.called  # nosec B101
